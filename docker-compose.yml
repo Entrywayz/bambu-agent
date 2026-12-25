@@ -50,5 +50,31 @@ services:
         max-size: "10m"
         max-file: "3"
 
+  # FLiTo (image->3D) — тяжёлая сборка (~30 мин + ~8 ГБ), GPU.
+  # Бэкенд видит его по FLITO_URL=http://flito:8001 (задаётся в .env или start-скриптом).
+  flito:
+    build:
+      context: .
+      dockerfile: flito.Dockerfile
+    profiles: ["gpu"]
+    container_name: flito
+    ports:
+      - "8001:8001"
+    volumes:
+      - flito-cache:/root/.cache
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
 volumes:
   ollama-data:
+  flito-cache:

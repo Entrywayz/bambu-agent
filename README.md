@@ -30,11 +30,30 @@ FastAPI (app/)
 Каталог `mcp/` — вендоренная копия [schwarztim/bambu-mcp](https://github.com/schwarztim/bambu-mcp)
 (MIT) с локальными правками (нарезка через OrcaSlicer Flatpak).
 
+## Быстрый старт (одной кнопкой)
+
+**Linux (хост):**
+
+```bash
+bash start.sh          # Ollama + FLiTo (если запущены) + панель → открывает браузер
+```
+
+**Windows (Docker Desktop + WSL2 + GPU):**
+
+```bash
+start.bat             # поднимает Ollama + FLiTo + панель одним кликом
+```
+
+Windows-режим требует: [Docker Desktop](https://www.docker.com/products/docker-desktop/),
+включённый WSL2 и [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)
+(проброс GPU). FLiTo в Docker собирается долго (~30 мин) и качает ~8 ГБ.
+
 ## Быстрый запуск (Docker)
 
 ```bash
 docker compose up -d --build
 # панель: http://localhost:8000
+# всё на GPU (Ollama + FLiTo): docker compose --profile gpu up -d --build
 ```
 
 Логи:
