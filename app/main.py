@@ -55,6 +55,48 @@ async def ollama_device():
     return await ollama_client.device_status(warmup=True)
 
 
+@app.get("/api/availability")
+async def availability():
+    """Сводная доступность моделей и сервисов (для плашки в UI)."""
+    # Ollama
+    ollama_ok = False
+    installed: list = []
+    device: dict | None = None
+    try:
+        installed = [m.get("name", "") for m in await ollama_client.list_models()]
+        ollama_ok = True
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        device = await ollama_client.device_status(warmup=False)
+    except Exception:  # noqa: BLE001
+        pass
+
+    # MCP / принтер
+    mcp_connected = False
+    try:
+        s = await bambu.bambu.status()
+        mcp_connected = isinstance(s, dict)
+    except Exception:  # noqa: BLE001
+        pass
+
+    return {
+        "ollama": {
+            "ok": ollama_ok,
+            "base_url": config.OLLAMA_BASE_URL,
+            "model": config.OLLAMA_MODEL,
+            "installed": installed,
+            "loaded": device,
+        },
+        "flito": {"available": bool(config.FLITO_URL), "url": config.FLITO_URL},
+        "printer": {
+            "configured": config.is_configured(),
+            "host": config.PRINTER.get("host", ""),
+            "mcp_connected": mcp_connected,
+        },
+    }
+
+
 # ---------- LangChain агент (Ollama + MCP-инструменты) ----------
 class AgentRequest(BaseModel):
     message: str

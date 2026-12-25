@@ -90,6 +90,7 @@ export default function App() {
   const [status, setStatus] = useState<Status | null>(null);
   const [printer, setPrinter] = useState<{ host?: string; device_id?: string; configured?: boolean } | null>(null);
   const [device, setDevice] = useState<{ loaded?: boolean; gpu?: boolean; models?: any[] } | null>(null);
+  const [availability, setAvailability] = useState<any>(null);
   const [filament, setFilament] = useState<{ trays?: Tray[]; current_tray?: any } | null>(null);
   const [log, setLog] = useState("Готов.");
   const [logVariant, setLogVariant] = useState<LogVariant>("info");
@@ -147,6 +148,14 @@ export default function App() {
     }
   }, []);
 
+  const refreshAvailability = useCallback(async () => {
+    try {
+      setAvailability(await api("/api/availability"));
+    } catch {
+      setAvailability(null);
+    }
+  }, []);
+
   useEffect(() => {
     refresh();
     const t = setInterval(refresh, 4000);
@@ -164,6 +173,12 @@ export default function App() {
     const t = setInterval(refreshDevice, 30000);
     return () => clearInterval(t);
   }, [refreshDevice]);
+
+  useEffect(() => {
+    refreshAvailability();
+    const t = setInterval(refreshAvailability, 15000);
+    return () => clearInterval(t);
+  }, [refreshAvailability]);
 
   const showLog = (text: string, variant: LogVariant = "info") => {
     setLog(text);
@@ -458,6 +473,37 @@ export default function App() {
           </div>
 
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(340px, 1fr))", gap: 16 }}>
+            {/* Доступность */}
+            <Card>
+              <CardHeader title="Доступность" subtitle="модели и сервисы" />
+              <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                  <Tag variant={availability?.ollama?.ok ? "success" : "danger"} text="Ollama" />
+                  <span style={{ fontSize: 13, opacity: 0.85 }}>{availability?.ollama?.model || "—"}</span>
+                  {availability?.ollama?.loaded?.loaded && (
+                    <Tag variant={availability.ollama.loaded.gpu ? "success" : "warning"} text={availability.ollama.loaded.gpu ? "GPU" : "CPU"} />
+                  )}
+                </div>
+                <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                  <Tag variant={availability?.flito?.available ? "success" : "neutral"} text="FLiTo" />
+                  <span style={{ fontSize: 13, opacity: 0.85 }}>
+                    {availability?.flito?.available ? availability.flito.url : "не настроен"}
+                  </span>
+                </div>
+                <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                  <Tag variant={availability?.printer?.mcp_connected ? "success" : "danger"} text="MCP · принтер" />
+                  <span style={{ fontSize: 13, opacity: 0.85 }}>
+                    {availability?.printer?.mcp_connected ? `подключён · ${availability.printer.host}` : "нет связи"}
+                  </span>
+                </div>
+                {availability?.ollama?.installed?.length > 0 && (
+                  <div style={{ fontSize: 12, opacity: 0.6 }}>
+                    Модели: {availability.ollama.installed.join(", ")}
+                  </div>
+                )}
+              </div>
+            </Card>
+
             {/* Статус */}
             <Card>
               <CardHeader title="Статус принтера" />
