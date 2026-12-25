@@ -75,8 +75,45 @@ async def printer_info():
     return {
         "host": config.PRINTER["host"],
         "device_id": config.PRINTER["device_id"],
-        "configured": bool(config.PRINTER["host"] and config.PRINTER["access_code"]),
+        "configured": config.is_configured(),
     }
+
+
+class SettingsRequest(BaseModel):
+    printer: dict = {}
+    ollama_base_url: str | None = None
+    ollama_model: str | None = None
+    flito_url: str | None = None
+
+
+@app.get("/api/settings")
+async def get_settings():
+    s = config.load_settings()
+    return {**s, "configured": config.is_configured()}
+
+
+@app.post("/api/settings")
+async def post_settings(req: SettingsRequest):
+    new: dict = {}
+    if req.printer:
+        new["printer"] = {
+            k: str(req.printer.get(k, "") or "") for k in ("host", "device_id", "access_code")
+        }
+    for k in ("ollama_base_url", "ollama_model", "flito_url"):
+        v = getattr(req, k)
+        if v is not None:
+            new[k] = v
+
+    saved = config.save_settings(new)
+
+    # переподключить MCP к принтеру с новыми учётками и сбросить агента
+    try:
+        await bambu.bambu.restart()
+    except Exception:  # noqa: BLE001
+        pass
+    agent.reset()
+
+    return {**saved, "configured": config.is_configured()}
 
 
 @app.get("/api/printer/status")

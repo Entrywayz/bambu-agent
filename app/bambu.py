@@ -1,5 +1,6 @@
 import asyncio
 import json
+import os
 import time
 from contextlib import AsyncExitStack
 
@@ -26,24 +27,53 @@ class BambuMCP:
         self._lock = asyncio.Lock()
         self._last_pushall = 0.0
 
-    async def start(self) -> None:
-        params = StdioServerParameters(
+    def _params(self) -> StdioServerParameters:
+        # учётки принтера передаём MCP через env (приоритетнее credentials.json)
+        env = dict(os.environ)
+        p = config.PRINTER
+        if p.get("host"):
+            env["BAMBU_LAB_MQTT_HOST"] = p["host"]
+        if p.get("access_code"):
+            env["BAMBU_LAB_MQTT_PASSWORD"] = p["access_code"]
+        if p.get("device_id"):
+            env["BAMBU_LAB_DEVICE_ID"] = p["device_id"]
+        return StdioServerParameters(
             command="node",
             args=[config.BAMBU_MCP_JS],
             cwd=config.BAMBU_MCP_DIR,
+            env=env,
         )
-        self._stack = AsyncExitStack()
-        read, write = await self._stack.enter_async_context(stdio_client(params))
-        self._session = await self._stack.enter_async_context(
-            ClientSession(read, write)
-        )
-        await self._session.initialize()
+
+    async def _open(self) -> tuple[AsyncExitStack, ClientSession]:
+        stack = AsyncExitStack()
+        read, write = await stack.enter_async_context(stdio_client(self._params()))
+        session = await stack.enter_async_context(ClientSession(read, write))
+        await session.initialize()
+        return stack, session
+
+    async def start(self) -> None:
+        self._stack, self._session = await self._open()
 
     async def stop(self) -> None:
         if self._stack is not None:
             await self._stack.aclose()
         self._stack = None
         self._session = None
+
+    async def restart(self) -> None:
+        """Атомарно пересоздать MCP-сессию (после смены настроек принтера)."""
+        async with self._lock:
+            old_stack, old_session = self._stack, self._session
+            self._stack = None
+            self._session = None
+            try:
+                self._stack, self._session = await self._open()
+            except Exception:
+                # откат на старую сессию
+                self._stack, self._session = old_stack, old_session
+                raise
+            if old_stack is not None:
+                await old_stack.aclose()
 
     @property
     def session(self) -> ClientSession:

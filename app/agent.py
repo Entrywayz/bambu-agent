@@ -50,6 +50,12 @@ async def stop_print() -> str:
 _agent = None
 
 
+def reset():
+    """Сбросить закэшированного агента (после смены настроек Ollama)."""
+    global _agent
+    _agent = None
+
+
 async def get_agent():
     global _agent
     if _agent is None:

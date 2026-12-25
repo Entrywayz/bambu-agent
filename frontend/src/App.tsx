@@ -113,6 +113,13 @@ export default function App() {
   const [camTs, setCamTs] = useState(Date.now());
   const [jogBusy, setJogBusy] = useState(false);
 
+  // Настройки / онбординг
+  const [settings, setSettings] = useState<any>(null);
+  const [showSetup, setShowSetup] = useState(false);
+  const [setupForm, setSetupForm] = useState({ host: "", access_code: "", device_id: "", ollama_base_url: "", ollama_model: "", flito_url: "" });
+  const [saving, setSaving] = useState(false);
+  const [setupError, setSetupError] = useState("");
+
   const refresh = useCallback(async () => {
     try {
       setStatus(await api<Status>("/api/printer/status"));
@@ -290,6 +297,51 @@ export default function App() {
     setCamTs(Date.now());
   };
 
+  const loadSettings = useCallback(async () => {
+    try {
+      const s = await api("/api/settings");
+      setSettings(s);
+      setSetupForm({
+        host: s.printer?.host || "",
+        access_code: s.printer?.access_code || "",
+        device_id: s.printer?.device_id || "",
+        ollama_base_url: s.ollama_base_url || "",
+        ollama_model: s.ollama_model || "",
+        flito_url: s.flito_url || "",
+      });
+      if (!s.configured) setShowSetup(true);
+    } catch {}
+  }, []);
+
+  useEffect(() => {
+    loadSettings();
+  }, [loadSettings]);
+
+  const saveSettings = async () => {
+    setSaving(true);
+    setSetupError("");
+    try {
+      const s = await api("/api/settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          printer: { host: setupForm.host, access_code: setupForm.access_code, device_id: setupForm.device_id },
+          ollama_base_url: setupForm.ollama_base_url,
+          ollama_model: setupForm.ollama_model,
+          flito_url: setupForm.flito_url,
+        }),
+      });
+      setSettings(s);
+      setShowSetup(false);
+      refresh();
+      refreshFilament();
+    } catch (e: any) {
+      setSetupError(e.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const jog = async (gcode: string) => {
     setJogBusy(true);
     try {
@@ -336,6 +388,54 @@ export default function App() {
           fontFamily: "system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif",
         }}
       >
+        {showSetup && (
+          <div style={{ position: "fixed", inset: 0, background: "rgba(5,7,10,0.82)", zIndex: 50, display: "flex", alignItems: "center", justifyContent: "center", padding: 20 }}>
+            <div style={{ background: "#181b22", border: "1px solid #2a2f3a", borderRadius: 14, padding: 24, maxWidth: 480, width: "100%", maxHeight: "92vh", overflowY: "auto" }}>
+              <h2 style={{ margin: "0 0 4px", fontSize: 18 }}>Первичная настройка</h2>
+              <div style={{ fontSize: 13, opacity: 0.7, marginBottom: 16 }}>
+                Укажите принтер и сервисы. Сохраняется в <code>~/.bambu-agent/config.json</code> и <code>~/.bambu-mcp/credentials.json</code>.
+              </div>
+
+              <div style={{ margin: "10px 0" }}>
+                <label style={{ fontSize: 12, opacity: 0.7, display: "block", marginBottom: 4 }}>IP принтера</label>
+                <Input value={setupForm.host} onChange={(e) => setSetupForm({ ...setupForm, host: e.target.value })} placeholder="192.168.1.100" size="medium" />
+              </div>
+              <div style={{ margin: "10px 0" }}>
+                <label style={{ fontSize: 12, opacity: 0.7, display: "block", marginBottom: 4 }}>Код доступа (Access Code)</label>
+                <Input value={setupForm.access_code} onChange={(e) => setSetupForm({ ...setupForm, access_code: e.target.value })} placeholder="8-значный код с экрана принтера" size="medium" />
+              </div>
+              <div style={{ margin: "10px 0" }}>
+                <label style={{ fontSize: 12, opacity: 0.7, display: "block", marginBottom: 4 }}>Серийный номер (Device ID)</label>
+                <Input value={setupForm.device_id} onChange={(e) => setSetupForm({ ...setupForm, device_id: e.target.value })} placeholder="настройки принтера → серийный номер" size="medium" />
+              </div>
+              <div style={{ margin: "10px 0" }}>
+                <label style={{ fontSize: 12, opacity: 0.7, display: "block", marginBottom: 4 }}>Ollama URL</label>
+                <Input value={setupForm.ollama_base_url} onChange={(e) => setSetupForm({ ...setupForm, ollama_base_url: e.target.value })} placeholder="http://localhost:11434" size="medium" />
+              </div>
+              <div style={{ margin: "10px 0" }}>
+                <label style={{ fontSize: 12, opacity: 0.7, display: "block", marginBottom: 4 }}>Ollama модель</label>
+                <Input value={setupForm.ollama_model} onChange={(e) => setSetupForm({ ...setupForm, ollama_model: e.target.value })} placeholder="qwen3.5:9b" size="medium" />
+              </div>
+              <div style={{ margin: "10px 0" }}>
+                <label style={{ fontSize: 12, opacity: 0.7, display: "block", marginBottom: 4 }}>FLiTo URL (опционально)</label>
+                <Input value={setupForm.flito_url} onChange={(e) => setSetupForm({ ...setupForm, flito_url: e.target.value })} placeholder="http://127.0.0.1:8001" size="medium" />
+              </div>
+
+              {setupError && <Callout variant="danger" title="Ошибка" description={setupError} />}
+
+              <div style={{ display: "flex", gap: 8, marginTop: 16 }}>
+                <Button variant="primary" disabled={saving} onClick={saveSettings}>
+                  {saving ? "Сохранение…" : "Сохранить и войти"}
+                </Button>
+                {settings?.configured && (
+                  <Button variant="secondary" disabled={saving} onClick={() => setShowSetup(false)}>
+                    Отмена
+                  </Button>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
         <div style={{ maxWidth: 1280, margin: "0 auto" }}>
           <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 20, flexWrap: "wrap" }}>
             <div>
@@ -345,6 +445,7 @@ export default function App() {
               </div>
             </div>
             <div style={{ marginLeft: "auto", display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+              <Button variant="secondary" onClick={() => setShowSetup(true)}>⚙ Настройки</Button>
               <Tag
                 variant={llmGpu ? "success" : llmLoaded ? "warning" : "neutral"}
                 text={

@@ -12,8 +12,9 @@ services:
       # FLiTo (опционально): адрес запущенного демо FLiTo
       FLITO_URL: ${FLITO_URL:-}
     volumes:
-      - ./uploads:/app/uploads
-      # Учётки принтера (host/accessCode/deviceId) — только чтение
+      # данные (загрузки + config.json) — persist
+      - ./data:/app/data
+      # учётки принтера (host/accessCode/deviceId) — только чтение
       - ${HOME:-~}/.bambu-mcp/credentials.json:/root/.bambu-mcp/credentials.json:ro
     extra_hosts:
       - "host.docker.internal:host-gateway"
