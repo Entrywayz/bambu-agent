@@ -300,6 +300,15 @@ export default function App() {
       fd.append("file", f);
       const r = await api<any>("/api/flito/generate", { method: "POST", body: fd });
       setFlitoResult(r);
+      // автоскачивание результата (.ply)
+      if (r?.ply_url_abs) {
+        const a = document.createElement("a");
+        a.href = `/api/flito/download?url=${encodeURIComponent(r.ply_url_abs)}`;
+        a.download = "";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      }
     } catch (e: any) {
       setFlitoError(e.message);
     } finally {

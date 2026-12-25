@@ -2,8 +2,9 @@ import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+import httpx
 from fastapi import FastAPI, File, HTTPException, UploadFile
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -283,6 +284,27 @@ async def flito_generate(file: UploadFile = File(...)):
         return result
     except flito.FlitoError as e:
         raise HTTPException(status_code=503, detail=str(e)) from e
+
+
+@app.get("/api/flito/download")
+async def flito_download(url: str):
+    """Проксирует скачивание файла результата FLiTo (.ply/.spz) как attachment."""
+    if not (url.startswith("http://") or url.startswith("https://")):
+        raise HTTPException(status_code=400, detail="Некорректный URL")
+    if config.FLITO_URL and not url.startswith(config.FLITO_URL.rstrip("/")):
+        raise HTTPException(status_code=400, detail="URL вне FLiTo-сервиса")
+    try:
+        async with httpx.AsyncClient(timeout=300.0, follow_redirects=True) as client:
+            resp = await client.get(url)
+            resp.raise_for_status()
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(status_code=502, detail=f"Не удалось скачать файл: {e}") from e
+    filename = url.rsplit("/", 1)[-1].split("?")[0] or "result.ply"
+    return Response(
+        content=resp.content,
+        media_type="application/octet-stream",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 def _safe_filename(name: str) -> str:
