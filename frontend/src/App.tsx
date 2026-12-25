@@ -111,6 +111,9 @@ export default function App() {
 
   // Перемещение осей
   const [jogBusy, setJogBusy] = useState(false);
+  const [moveX, setMoveX] = useState(0);
+  const [moveY, setMoveY] = useState(0);
+  const [moveZ, setMoveZ] = useState(0);
 
   // Настройки / онбординг
   const [settings, setSettings] = useState<any>(null);
@@ -346,6 +349,10 @@ export default function App() {
     } finally {
       setJogBusy(false);
     }
+  };
+
+  const moveTo = () => {
+    jog(`G1 X${moveX} Y${moveY} Z${moveZ} F6000`);
   };
 
   const state = status?.gcode_state || status?.print_status || "";
@@ -638,25 +645,41 @@ export default function App() {
 
             {/* Перемещение осей */}
             <Card>
-              <CardHeader title="Перемещение осей" subtitle="двигайте, когда принтер свободен" />
+              <CardHeader title="Перемещение осей" subtitle="ползунки — абсолютные координаты, мм" />
               <div style={{ marginBottom: 10 }}>
                 <Button variant="primary" disabled={jogBusy} onClick={() => jog("G28")}>🏠 Home (G28)</Button>
               </div>
-              {["X", "Y", "Z"].map((axis) => (
-                <div key={axis} style={{ display: "flex", alignItems: "center", gap: 8, margin: "6px 0" }}>
-                  <span style={{ width: 22, fontWeight: 600 }}>{axis}</span>
-                  <Button variant="secondary" disabled={jogBusy} onClick={() => jog(`G91\nG1 ${axis}-10 F6000\nG90`)}>−10</Button>
-                  <Button variant="secondary" disabled={jogBusy} onClick={() => jog(`G91\nG1 ${axis}10 F6000\nG90`)}>+10</Button>
-                  <Button variant="secondary" disabled={jogBusy} onClick={() => jog(`G91\nG1 ${axis}-1 F6000\nG90`)}>−1</Button>
-                  <Button variant="secondary" disabled={jogBusy} onClick={() => jog(`G91\nG1 ${axis}1 F6000\nG90`)}>+1</Button>
+              {[
+                { name: "X", value: moveX, set: setMoveX },
+                { name: "Y", value: moveY, set: setMoveY },
+                { name: "Z", value: moveZ, set: setMoveZ },
+              ].map((a) => (
+                <div key={a.name} style={{ margin: "8px 0" }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, opacity: 0.8, marginBottom: 2 }}>
+                    <span>Ось {a.name}</span>
+                    <span>{a.value} мм</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={180}
+                    step={1}
+                    value={a.value}
+                    onChange={(e) => a.set(Number(e.target.value))}
+                    style={{ width: "100%", accentColor: "#4f8cff" }}
+                  />
                 </div>
               ))}
-              <div style={{ display: "flex", alignItems: "center", gap: 8, margin: "6px 0" }}>
+              <Button variant="primary" disabled={jogBusy} onClick={moveTo} style={{ marginTop: 4 }}>
+                Переместить (G1)
+              </Button>
+
+              <div style={{ display: "flex", alignItems: "center", gap: 8, margin: "12px 0 6px" }}>
                 <span style={{ width: 22, fontWeight: 600 }}>E</span>
                 <Button variant="secondary" disabled={jogBusy} onClick={() => jog("G91\nG1 E-10 F600\nG90")}>−10 (ретракт)</Button>
                 <Button variant="secondary" disabled={jogBusy} onClick={() => jog("G91\nG1 E10 F600\nG90")}>+10 (подача)</Button>
               </div>
-              <Callout variant="warning" title="Внимание" description="Двигайте оси только когда принтер не печатает." />
+              <Callout variant="warning" title="Внимание" description="Двигайте оси только когда принтер не печатает. Координаты — от Home (G28)." />
             </Card>
 
             {/* Ассистент */}
