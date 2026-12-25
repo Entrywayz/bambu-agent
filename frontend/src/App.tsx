@@ -115,6 +115,8 @@ export default function App() {
   const [moveX, setMoveX] = useState(0);
   const [moveY, setMoveY] = useState(0);
   const [moveZ, setMoveZ] = useState(0);
+  const lastAxisMove = useRef(0);
+  const axisTimer = useRef<any>(null);
 
   // Настройки / онбординг
   const [settings, setSettings] = useState<any>(null);
@@ -350,14 +352,18 @@ export default function App() {
     }
   };
 
+  const sendGcode = async (gcode: string): Promise<any> => {
+    return api("/api/printer/gcode", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ gcode }),
+    });
+  };
+
   const jog = async (gcode: string) => {
     setJogBusy(true);
     try {
-      const r = await api("/api/printer/gcode", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ gcode }),
-      });
+      const r = await sendGcode(gcode);
       showLog(`G-code: ${JSON.stringify(r)}`, "success");
     } catch (e: any) {
       showLog(`Ошибка: ${e.message}`, "danger");
@@ -366,8 +372,31 @@ export default function App() {
     }
   };
 
-  const moveTo = () => {
-    jog(`G1 X${moveX} Y${moveY} Z${moveZ} F6000`);
+  // Живое перемещение при перетаскивании ползунка (троттлинг ~250 мс)
+  const axisMove = (x: number, y: number, z: number) => {
+    const gcode = `G1 X${x} Y${y} Z${z} F6000`;
+    const now = Date.now();
+    const since = now - lastAxisMove.current;
+    if (since >= 250) {
+      lastAxisMove.current = now;
+      sendGcode(gcode).catch(() => {});
+    } else {
+      if (axisTimer.current) clearTimeout(axisTimer.current);
+      axisTimer.current = setTimeout(() => {
+        lastAxisMove.current = Date.now();
+        sendGcode(gcode).catch(() => {});
+      }, 250 - since);
+    }
+  };
+
+  const onAxis = (axis: "X" | "Y" | "Z", val: number) => {
+    const nx = axis === "X" ? val : moveX;
+    const ny = axis === "Y" ? val : moveY;
+    const nz = axis === "Z" ? val : moveZ;
+    setMoveX(nx);
+    setMoveY(ny);
+    setMoveZ(nz);
+    axisMove(nx, ny, nz);
   };
 
   const state = status?.gcode_state || status?.print_status || "";
@@ -691,14 +720,14 @@ export default function App() {
 
             {/* Перемещение осей */}
             <Card>
-              <CardHeader title="Перемещение осей" subtitle="ползунки — абсолютные координаты, мм" />
+              <CardHeader title="Перемещение осей" subtitle="ползунки двигают оси сразу (мм)" />
               <div style={{ marginBottom: 10 }}>
                 <Button variant="primary" disabled={jogBusy} onClick={() => jog("G28")}>🏠 Home (G28)</Button>
               </div>
               {[
-                { name: "X", value: moveX, set: setMoveX },
-                { name: "Y", value: moveY, set: setMoveY },
-                { name: "Z", value: moveZ, set: setMoveZ },
+                { name: "X", value: moveX },
+                { name: "Y", value: moveY },
+                { name: "Z", value: moveZ },
               ].map((a) => (
                 <div key={a.name} style={{ margin: "8px 0" }}>
                   <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, opacity: 0.8, marginBottom: 2 }}>
@@ -711,14 +740,11 @@ export default function App() {
                     max={180}
                     step={1}
                     value={a.value}
-                    onChange={(e) => a.set(Number(e.target.value))}
+                    onChange={(e) => onAxis(a.name as "X" | "Y" | "Z", Number(e.target.value))}
                     style={{ width: "100%", accentColor: "#4f8cff" }}
                   />
                 </div>
               ))}
-              <Button variant="primary" disabled={jogBusy} onClick={moveTo} style={{ marginTop: 4 }}>
-                Переместить (G1)
-              </Button>
 
               <div style={{ display: "flex", alignItems: "center", gap: 8, margin: "12px 0 6px" }}>
                 <span style={{ width: 22, fontWeight: 600 }}>E</span>
