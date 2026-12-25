@@ -1,0 +1,53 @@
+services:
+  # Веб-панель + бэкенд (FastAPI + bambu-mcp + LangChain)
+  bambu-agent:
+    build: .
+    container_name: bambu-agent
+    ports:
+      - "8000:8000"
+    environment:
+      # Ollama: по умолчанию на хосте (GPU уже там). Для контейнерного Ollama — http://ollama:11434
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen3.5:9b}
+      # FLiTo (опционально): адрес запущенного демо FLiTo
+      FLITO_URL: ${FLITO_URL:-}
+    volumes:
+      - ./uploads:/app/uploads
+      # Учётки принтера (host/accessCode/deviceId) — только чтение
+      - ${HOME:-~}/.bambu-mcp/credentials.json:/root/.bambu-mcp/credentials.json:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
+    # Логи: ротация, чтобы диск не забивался
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # Опционально: Ollama с GPU, если не хотите использовать Ollama на хосте.
+  # Запуск: docker compose --profile gpu up -d
+  # Требует NVIDIA Container Toolkit: https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html
+  ollama:
+    image: ollama/ollama:latest
+    profiles: ["gpu"]
+    container_name: ollama
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama-data:/root/.ollama
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  ollama-data:

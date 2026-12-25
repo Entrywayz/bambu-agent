@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+.env
+uploads/
+frontend/node_modules/
+frontend/dist/
+mcp/node_modules/
+mcp/dist/
+.npm-cache/
+restart-after-print.sh

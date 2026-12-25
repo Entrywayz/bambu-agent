@@ -1,0 +1,187 @@
+import re
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from . import agent, bambu, config, flito, ollama_client
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    config.UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    await bambu.bambu.start()
+    yield
+    await bambu.bambu.stop()
+
+
+app = FastAPI(title="FastAPI + Ollama + Bambu Lab", lifespan=lifespan)
+
+
+@app.exception_handler(bambu.BambuError)
+async def bambu_error_handler(request, exc: bambu.BambuError):
+    return JSONResponse(status_code=502, content={"detail": str(exc)})
+
+
+# ---------- Ollama ----------
+class ChatRequest(BaseModel):
+    message: str
+    model: str | None = None
+
+
+class ChatResponse(BaseModel):
+    model: str
+    reply: str
+
+
+@app.post("/chat", response_model=ChatResponse)
+async def chat(req: ChatRequest):
+    model = req.model or config.OLLAMA_MODEL
+    reply = await ollama_client.chat(req.message, model)
+    return ChatResponse(model=model, reply=reply)
+
+
+@app.get("/models")
+async def models():
+    return await ollama_client.list_models()
+
+
+@app.get("/api/ollama/ps")
+async def ollama_device():
+    """Где исполняется модель: GPU или CPU (по Ollama /api/ps)."""
+    return await ollama_client.device_status(warmup=True)
+
+
+# ---------- LangChain агент (Ollama + MCP-инструменты) ----------
+class AgentRequest(BaseModel):
+    message: str
+
+
+@app.post("/api/agent/chat")
+async def agent_chat(req: AgentRequest):
+    try:
+        reply = await agent.chat(req.message)
+        return {"reply": reply}
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(status_code=500, detail=f"Agent error: {e}") from e
+
+
+# ---------- Принтер (через Bambu MCP) ----------
+@app.get("/api/printer")
+async def printer_info():
+    return {
+        "host": config.PRINTER["host"],
+        "device_id": config.PRINTER["device_id"],
+        "configured": bool(config.PRINTER["host"] and config.PRINTER["access_code"]),
+    }
+
+
+@app.get("/api/printer/status")
+async def printer_status():
+    return await bambu.bambu.status()
+
+
+@app.get("/api/printer/version")
+async def printer_version():
+    return await bambu.bambu.version()
+
+
+@app.get("/api/printer/filament")
+async def printer_filament():
+    # если в кэше нет данных AMS — запрашиваем полный pushall (троттлится)
+    s = await bambu.bambu.status()
+    ams = s.get("ams") if isinstance(s, dict) else None
+    if not ams or not ams.get("ams"):
+        try:
+            await bambu.bambu.refresh_status()
+        except bambu.BambuError:
+            pass
+    return await bambu.bambu.filament()
+
+
+@app.post("/api/printer/upload")
+async def upload(file: UploadFile = File(...)):
+    if not config.PRINTER["host"]:
+        raise HTTPException(status_code=400, detail="Принтер не настроен")
+    filename = _safe_filename(file.filename or "print.gcode")
+    local_path = config.UPLOAD_DIR / filename
+    local_path.write_bytes(await file.read())
+    res = await bambu.bambu.upload(str(local_path), filename)
+    return {**res, "remote": filename, "local": str(local_path)}
+
+
+class PrintRequest(BaseModel):
+    file: str
+    plate: int | None = None
+    use_ams: bool | None = None
+    bed_type: str | None = None
+    timelapse: bool | None = None
+    ams_mapping: list[int] | None = None
+
+
+@app.post("/api/printer/print")
+async def print_file(req: PrintRequest):
+    return await bambu.bambu.print_file(
+        req.file,
+        plate=req.plate,
+        use_ams=req.use_ams,
+        bed_type=req.bed_type,
+        timelapse=req.timelapse,
+        ams_mapping=req.ams_mapping,
+    )
+
+
+class SpeedRequest(BaseModel):
+    profile: str | None = None
+    speed: int | None = None
+
+
+@app.post("/api/printer/speed")
+async def set_speed(req: SpeedRequest):
+    return await bambu.bambu.set_speed(profile=req.profile, speed=req.speed)
+
+
+@app.post("/api/printer/pause")
+async def pause():
+    return await bambu.bambu.pause()
+
+
+@app.post("/api/printer/resume")
+async def resume():
+    return await bambu.bambu.resume()
+
+
+@app.post("/api/printer/stop")
+async def stop():
+    return await bambu.bambu.stop_print()
+
+
+# ---------- FLiTo (опциональный image->3D сервис) ----------
+@app.get("/api/flito")
+async def flito_info():
+    return {"available": bool(config.FLITO_URL), "url": config.FLITO_URL}
+
+
+@app.post("/api/flito/generate")
+async def flito_generate(file: UploadFile = File(...)):
+    """Картинка → 3D через внешний FLiTo-сервис."""
+    try:
+        result = await flito.generate(await file.read(), file.filename or "image.png")
+        return result
+    except flito.FlitoError as e:
+        raise HTTPException(status_code=503, detail=str(e)) from e
+
+
+def _safe_filename(name: str) -> str:
+    name = Path(name).name
+    name = re.sub(r"[^A-Za-z0-9._-]", "_", name)
+    return name[:80] or "print.gcode"
+
+
+# ---------- Фронтенд (OpenUI, собранный в frontend/dist) ----------
+FRONTEND_DIST = config.BASE_DIR / "frontend" / "dist"
+if FRONTEND_DIST.exists():
+    app.mount("/", StaticFiles(directory=FRONTEND_DIST, html=True), name="frontend")

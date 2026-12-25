@@ -1,0 +1,15 @@
+.git
+.gitignore
+.venv
+venv
+__pycache__
+*.pyc
+.env
+uploads
+node_modules
+**/node_modules
+**/dist
+.npm-cache
+*.md.tmp
+restart-after-print.sh
+flito_demo_reference.py
