@@ -3,11 +3,11 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, File, HTTPException, UploadFile
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import agent, bambu, config, flito, ollama_client
+from . import agent, bambu, camera_stream, config, flito, ollama_client
 
 
 @asynccontextmanager
@@ -198,6 +198,18 @@ async def camera():
     if not path or not Path(path).exists():
         raise HTTPException(status_code=502, detail="Не удалось получить кадр с камеры")
     return FileResponse(path, media_type="image/jpeg")
+
+
+@app.get("/api/printer/camera/stream")
+async def camera_stream_endpoint():
+    """Живой MJPEG-поток с камеры принтера."""
+    if not config.PRINTER.get("host") or not config.PRINTER.get("access_code"):
+        raise HTTPException(status_code=400, detail="Принтер не настроен")
+    return StreamingResponse(
+        camera_stream.mjpeg(config.PRINTER["host"], config.PRINTER["access_code"]),
+        media_type="multipart/x-mixed-replace; boundary=frame",
+        headers={"Cache-Control": "no-cache"},
+    )
 
 
 @app.post("/api/printer/pause")

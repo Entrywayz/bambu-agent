@@ -109,8 +109,7 @@ export default function App() {
   const [flitoError, setFlitoError] = useState<string>("");
   const flitoFileRef = useRef<HTMLInputElement>(null);
 
-  // Камера и перемещение осей
-  const [camTs, setCamTs] = useState(Date.now());
+  // Перемещение осей
   const [jogBusy, setJogBusy] = useState(false);
 
   // Настройки / онбординг
@@ -162,11 +161,6 @@ export default function App() {
     const t = setInterval(refreshDevice, 30000);
     return () => clearInterval(t);
   }, [refreshDevice]);
-
-  useEffect(() => {
-    const t = setInterval(() => setCamTs(Date.now()), 30000);
-    return () => clearInterval(t);
-  }, []);
 
   const showLog = (text: string, variant: LogVariant = "info") => {
     setLog(text);
@@ -291,10 +285,6 @@ export default function App() {
     } finally {
       setFlitoBusy(false);
     }
-  };
-
-  const takePhoto = () => {
-    setCamTs(Date.now());
   };
 
   const loadSettings = useCallback(async () => {
@@ -632,15 +622,16 @@ export default function App() {
 
             {/* Камера */}
             <Card>
-              <CardHeader title="Камера принтера" subtitle="снимок с камеры (TLS :6000)" />
+              <CardHeader title="Камера принтера" subtitle="живой поток (MJPEG)" />
               <div style={{ marginBottom: 8 }}>
-                <Button variant="primary" onClick={takePhoto}>📷 Снять фото</Button>
+                <a href="/api/printer/camera" download style={{ textDecoration: "none" }}>
+                  <Button variant="secondary">📷 Скачать фото</Button>
+                </a>
               </div>
               <img
-                key={camTs}
-                src={`/api/printer/camera?ts=${camTs}`}
-                alt="Камера принтера"
-                style={{ width: "100%", borderRadius: 8, border: "1px solid #2a2f3a", background: "#0b0d11", minHeight: 220, objectFit: "contain" }}
+                src="/api/printer/camera/stream"
+                alt="Поток с камеры"
+                style={{ width: "100%", borderRadius: 8, border: "1px solid #2a2f3a", background: "#0b0d11", minHeight: 240, objectFit: "contain" }}
                 onError={(e) => { (e.target as HTMLImageElement).style.opacity = "0.25"; }}
               />
             </Card>
