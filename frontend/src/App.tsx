@@ -109,6 +109,10 @@ export default function App() {
   const [flitoError, setFlitoError] = useState<string>("");
   const flitoFileRef = useRef<HTMLInputElement>(null);
 
+  // Камера и перемещение осей
+  const [camTs, setCamTs] = useState(Date.now());
+  const [jogBusy, setJogBusy] = useState(false);
+
   const refresh = useCallback(async () => {
     try {
       setStatus(await api<Status>("/api/printer/status"));
@@ -151,6 +155,11 @@ export default function App() {
     const t = setInterval(refreshDevice, 30000);
     return () => clearInterval(t);
   }, [refreshDevice]);
+
+  useEffect(() => {
+    const t = setInterval(() => setCamTs(Date.now()), 30000);
+    return () => clearInterval(t);
+  }, []);
 
   const showLog = (text: string, variant: LogVariant = "info") => {
     setLog(text);
@@ -274,6 +283,26 @@ export default function App() {
       setFlitoError(e.message);
     } finally {
       setFlitoBusy(false);
+    }
+  };
+
+  const takePhoto = () => {
+    setCamTs(Date.now());
+  };
+
+  const jog = async (gcode: string) => {
+    setJogBusy(true);
+    try {
+      const r = await api("/api/printer/gcode", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ gcode }),
+      });
+      showLog(`G-code: ${JSON.stringify(r)}`, "success");
+    } catch (e: any) {
+      showLog(`Ошибка: ${e.message}`, "danger");
+    } finally {
+      setJogBusy(false);
     }
   };
 
@@ -498,6 +527,44 @@ export default function App() {
                   </TextContent>
                 </div>
               )}
+            </Card>
+
+            {/* Камера */}
+            <Card>
+              <CardHeader title="Камера принтера" subtitle="снимок с камеры (TLS :6000)" />
+              <div style={{ marginBottom: 8 }}>
+                <Button variant="primary" onClick={takePhoto}>📷 Снять фото</Button>
+              </div>
+              <img
+                key={camTs}
+                src={`/api/printer/camera?ts=${camTs}`}
+                alt="Камера принтера"
+                style={{ width: "100%", borderRadius: 8, border: "1px solid #2a2f3a", background: "#0b0d11", minHeight: 220, objectFit: "contain" }}
+                onError={(e) => { (e.target as HTMLImageElement).style.opacity = "0.25"; }}
+              />
+            </Card>
+
+            {/* Перемещение осей */}
+            <Card>
+              <CardHeader title="Перемещение осей" subtitle="двигайте, когда принтер свободен" />
+              <div style={{ marginBottom: 10 }}>
+                <Button variant="primary" disabled={jogBusy} onClick={() => jog("G28")}>🏠 Home (G28)</Button>
+              </div>
+              {["X", "Y", "Z"].map((axis) => (
+                <div key={axis} style={{ display: "flex", alignItems: "center", gap: 8, margin: "6px 0" }}>
+                  <span style={{ width: 22, fontWeight: 600 }}>{axis}</span>
+                  <Button variant="secondary" disabled={jogBusy} onClick={() => jog(`G91\nG1 ${axis}-10 F6000\nG90`)}>−10</Button>
+                  <Button variant="secondary" disabled={jogBusy} onClick={() => jog(`G91\nG1 ${axis}10 F6000\nG90`)}>+10</Button>
+                  <Button variant="secondary" disabled={jogBusy} onClick={() => jog(`G91\nG1 ${axis}-1 F6000\nG90`)}>−1</Button>
+                  <Button variant="secondary" disabled={jogBusy} onClick={() => jog(`G91\nG1 ${axis}1 F6000\nG90`)}>+1</Button>
+                </div>
+              ))}
+              <div style={{ display: "flex", alignItems: "center", gap: 8, margin: "6px 0" }}>
+                <span style={{ width: 22, fontWeight: 600 }}>E</span>
+                <Button variant="secondary" disabled={jogBusy} onClick={() => jog("G91\nG1 E-10 F600\nG90")}>−10 (ретракт)</Button>
+                <Button variant="secondary" disabled={jogBusy} onClick={() => jog("G91\nG1 E10 F600\nG90")}>+10 (подача)</Button>
+              </div>
+              <Callout variant="warning" title="Внимание" description="Двигайте оси только когда принтер не печатает." />
             </Card>
 
             {/* Ассистент */}

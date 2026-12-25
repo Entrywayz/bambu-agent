@@ -3,7 +3,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, File, HTTPException, UploadFile
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -142,6 +142,25 @@ class SpeedRequest(BaseModel):
 @app.post("/api/printer/speed")
 async def set_speed(req: SpeedRequest):
     return await bambu.bambu.set_speed(profile=req.profile, speed=req.speed)
+
+
+class GcodeRequest(BaseModel):
+    gcode: str
+
+
+@app.post("/api/printer/gcode")
+async def send_gcode(req: GcodeRequest):
+    return await bambu.bambu.send_gcode(req.gcode)
+
+
+@app.get("/api/printer/camera")
+async def camera():
+    out = config.UPLOAD_DIR / "snapshot.jpg"
+    res = await bambu.bambu.camera(str(out))
+    path = res.get("path") if isinstance(res, dict) else None
+    if not path or not Path(path).exists():
+        raise HTTPException(status_code=502, detail="Не удалось получить кадр с камеры")
+    return FileResponse(path, media_type="image/jpeg")
 
 
 @app.post("/api/printer/pause")

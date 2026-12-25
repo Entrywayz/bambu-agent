@@ -116,5 +116,20 @@ class BambuMCP:
             args["speed"] = speed
         return await self.call("printer_set_speed", args)
 
+    async def camera(self, output_path: str):
+        return await self.call(
+            "camera_snapshot",
+            {
+                "host": config.PRINTER["host"],
+                "password": config.PRINTER["access_code"],
+                "output_path": output_path,
+            },
+        )
+
+    async def send_gcode(self, gcode: str):
+        return await self.call(
+            "printer_send_gcode", {"gcode": gcode, "confirmDangerousAction": True}
+        )
+
 
 bambu = BambuMCP()
