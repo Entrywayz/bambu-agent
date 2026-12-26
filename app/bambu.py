@@ -22,7 +22,8 @@ class BambuMCP:
     """
 
     def __init__(self) -> None:
-        self._stack: AsyncExitStack | None = None
+        self._owner: asyncio.Task | None = None
+        self._shutdown = asyncio.Event()
         self._session: ClientSession | None = None
         self._lock = asyncio.Lock()
         self._last_pushall = 0.0
@@ -37,6 +38,10 @@ class BambuMCP:
             env["BAMBU_LAB_MQTT_PASSWORD"] = p["access_code"]
         if p.get("device_id"):
             env["BAMBU_LAB_DEVICE_ID"] = p["device_id"]
+        # writable tmp для нарезки (в песочнице пишется только workspace)
+        tmp = config.DATA_DIR / "tmp"
+        tmp.mkdir(parents=True, exist_ok=True)
+        env["BAMBU_MCP_TMP"] = str(tmp)
         return StdioServerParameters(
             command="node",
             args=[config.BAMBU_MCP_JS],
@@ -44,36 +49,45 @@ class BambuMCP:
             env=env,
         )
 
-    async def _open(self) -> tuple[AsyncExitStack, ClientSession]:
-        stack = AsyncExitStack()
-        read, write = await stack.enter_async_context(stdio_client(self._params()))
-        session = await stack.enter_async_context(ClientSession(read, write))
-        await session.initialize()
-        return stack, session
+    async def _serve(self, ready: asyncio.Future, shutdown: asyncio.Event) -> None:
+        # AnyIO requires the same task to enter and leave the stdio cancel scope.
+        try:
+            async with AsyncExitStack() as stack:
+                read, write = await stack.enter_async_context(stdio_client(self._params()))
+                session = await stack.enter_async_context(ClientSession(read, write))
+                await session.initialize()
+                ready.set_result(session)
+                await shutdown.wait()
+        except BaseException as exc:
+            if ready.done():
+                raise
+            ready.set_exception(exc)
 
     async def start(self) -> None:
-        self._stack, self._session = await self._open()
+        async with self._lock:
+            ready = asyncio.get_running_loop().create_future()
+            shutdown = asyncio.Event()
+            owner = asyncio.create_task(self._serve(ready, shutdown))
+            try:
+                session = await asyncio.shield(ready)
+            except BaseException:
+                shutdown.set()
+                raise
+            old = self._owner
+            self._shutdown.set()
+            self._owner, self._shutdown, self._session = owner, shutdown, session
+            if old:
+                await old
 
     async def stop(self) -> None:
-        if self._stack is not None:
-            await self._stack.aclose()
-        self._stack = None
-        self._session = None
+        async with self._lock:
+            self._shutdown.set()
+            if self._owner:
+                await self._owner
+            self._owner = self._session = None
 
     async def restart(self) -> None:
-        """Атомарно пересоздать MCP-сессию (после смены настроек принтера)."""
-        async with self._lock:
-            old_stack, old_session = self._stack, self._session
-            self._stack = None
-            self._session = None
-            try:
-                self._stack, self._session = await self._open()
-            except Exception:
-                # откат на старую сессию
-                self._stack, self._session = old_stack, old_session
-                raise
-            if old_stack is not None:
-                await old_stack.aclose()
+        await self.start()
 
     @property
     def session(self) -> ClientSession:
@@ -160,6 +174,13 @@ class BambuMCP:
         return await self.call(
             "printer_send_gcode", {"gcode": gcode, "confirmDangerousAction": True}
         )
+
+    async def slice(self, input_path: str, output_path: str | None = None):
+        """Нарезка .3mf через OrcaSlicer (MCP slice_3mf)."""
+        args: dict = {"input_path": input_path}
+        if output_path:
+            args["output_path"] = output_path
+        return await self.call("slice_3mf", args)
 
 
 bambu = BambuMCP()

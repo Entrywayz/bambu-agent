@@ -13,3 +13,10 @@ node_modules
 *.md.tmp
 restart-after-print.sh
 flito_demo_reference.py
+
+data
+.aws
+.codex
+.agents
+
+release

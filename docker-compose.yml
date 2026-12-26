@@ -1,80 +1,17 @@
 services:
-  # Веб-панель + бэкенд (FastAPI + bambu-mcp + LangChain)
   bambu-agent:
     build: .
-    container_name: bambu-agent
-    ports:
-      - "8000:8000"
+    network_mode: host
+    command: ["uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "${PORT:-8000}"]
     environment:
-      # Ollama: по умолчанию на хосте (GPU уже там). Для контейнерного Ollama — http://ollama:11434
-      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
-      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen3.5:9b}
-      # FLiTo (опционально): адрес запущенного демо FLiTo
-      FLITO_URL: ${FLITO_URL:-}
+      ENABLE_3D: ${ENABLE_3D:-0}
+      FLITO_URL: http://127.0.0.1:${FLITO_PORT:-8001}
     volumes:
-      # данные (загрузки + config.json) — persist
-      - ./data:/app/data
-      # учётки принтера (host/accessCode/deviceId) — только чтение
-      - ${HOME:-~}/.bambu-mcp/credentials.json:/root/.bambu-mcp/credentials.json:ro
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
+      - ./data:/app/data:Z
+      - type: bind
+        source: ${ORCA_USER_DIR:-./data/orca-user}
+        target: /opt/orca-user
+        read_only: true
     restart: unless-stopped
-    # Логи: ротация, чтобы диск не забивался
     logging:
-      driver: json-file
-      options:
-        max-size: "10m"
-        max-file: "3"
-
-  # Опционально: Ollama с GPU, если не хотите использовать Ollama на хосте.
-  # Запуск: docker compose --profile gpu up -d
-  # Требует NVIDIA Container Toolkit: https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html
-  ollama:
-    image: ollama/ollama:latest
-    profiles: ["gpu"]
-    container_name: ollama
-    ports:
-      - "11434:11434"
-    volumes:
-      - ollama-data:/root/.ollama
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: all
-              capabilities: [gpu]
-    logging:
-      driver: json-file
-      options:
-        max-size: "10m"
-        max-file: "3"
-
-  # FLiTo (image->3D) — тяжёлая сборка (~30 мин + ~8 ГБ), GPU.
-  # Бэкенд видит его по FLITO_URL=http://flito:8001 (задаётся в .env или start-скриптом).
-  flito:
-    build:
-      context: .
-      dockerfile: flito.Dockerfile
-    profiles: ["gpu"]
-    container_name: flito
-    ports:
-      - "8001:8001"
-    volumes:
-      - flito-cache:/root/.cache
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: all
-              capabilities: [gpu]
-    logging:
-      driver: json-file
-      options:
-        max-size: "10m"
-        max-file: "3"
-
-volumes:
-  ollama-data:
-  flito-cache:
+      driver: local

@@ -3,6 +3,3 @@ uvicorn[standard]
 httpx
 python-multipart
 mcp
-langchain
-langchain-mcp-adapters
-langchain-ollama

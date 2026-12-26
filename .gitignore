@@ -12,3 +12,5 @@ mcp/node_modules/
 mcp/dist/
 .npm-cache/
 restart-after-print.sh
+
+/release/

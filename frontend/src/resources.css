@@ -1,0 +1,67 @@
+.resource-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr));
+  gap: 1px;
+  background: #303c4c;
+}
+.resources article {
+  padding: 24px;
+  background: #1a222e;
+}
+.resources h3 {
+  margin: 0 0 24px;
+  font-size: 17px;
+}
+.resources label {
+  display: block;
+  margin: 22px 0;
+}
+.resources label span,
+.resources .legend,
+.resources label:has(select) {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.resources .legend {
+  font-size: 12px;
+  color: #c7d4e5;
+}
+.resources output,
+.resources strong {
+  color: #69e0c8;
+  font-weight: 600;
+}
+.studio.resources input[type="range"] {
+  width: 100%;
+  margin: 12px 0 0;
+}
+.resources .allocation {
+  height: 10px;
+  background: #7289ba;
+  border-radius: 20px;
+  overflow: hidden;
+  margin-bottom: 10px;
+}
+.resources .allocation i {
+  display: block;
+  height: 100%;
+  background: #64dec2;
+}
+.resources p {
+  color: #acbdcf;
+  font-size: 13px;
+  line-height: 1.55;
+  padding: 0;
+}
+.resources .actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 18px 22px 0;
+}
+.resources p[role="status"] {
+  padding: 0 22px;
+  text-align: right;
+}

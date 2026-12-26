@@ -1,28 +1,37 @@
 #!/usr/bin/env bash
-# One-click запуск bambu-agent (Linux, хост).
-# Использование:  bash start.sh
-set -uo pipefail
+set -euo pipefail
 cd "$(dirname "$0")"
-
-PORT="${PORT:-8000}"
-[ -d .venv ] && PY=.venv/bin/python || PY=python3
-
-echo "==> Ollama"
-curl -s --max-time 2 http://localhost:11434/api/tags >/dev/null 2>&1 \
-  && echo "    OK" || echo "    не запущен — ассистент не будет работать (ollama serve)"
-
-echo "==> FLiTo"
-if curl -s --max-time 2 http://127.0.0.1:8001/models >/dev/null 2>&1; then
-  echo "    OK"
-  export FLITO_URL="http://127.0.0.1:8001"
-else
-  echo "    не запущен (опционально: bash scripts/setup-flito.sh)"
+mkdir -p data/orca data/orca-user
+if [[ -z ${ORCA_USER_DIR:-} ]]; then
+  for candidate in "${XDG_CONFIG_HOME:-$HOME/.config}/OrcaSlicer/user" "$HOME/.var/app/com.orcaslicer.OrcaSlicer/config/OrcaSlicer/user"; do
+    if [[ -d "$candidate" ]]; then export ORCA_USER_DIR="$candidate"; break; fi
+  done
 fi
-
-echo "==> Сборки"
-[ -f frontend/dist/index.html ] || (cd frontend && npm install && npm run build)
-[ -f mcp/dist/index.js ] || (cd mcp && npm install && npm run build)
-
-echo "==> Запуск: http://localhost:$PORT"
-( sleep 3; xdg-open "http://localhost:$PORT" 2>/dev/null || open "http://localhost:$PORT" 2>/dev/null || true ) &
-exec "$PY" -m uvicorn app.main:app --host 0.0.0.0 --port "$PORT"
+export PORT=${PORT:-8000} FLITO_PORT=${FLITO_PORT:-8001}
+compose=(docker compose -f docker-compose.yml)
+if [[ ${1:-} == windows ]]; then
+  compose+=(-f compose.windows.yml)
+fi
+docker info >/dev/null || { echo "Запустите Docker Engine / Docker Desktop"; exit 1; }
+export ENABLE_3D=0
+if [[ ${1:-} == --3d || ${2:-} == --3d ]]; then
+  export ENABLE_3D=1
+  mkdir -p data/generation
+  MAX_JOBS=${MAX_JOBS:-$(python3 -m app.hardware)}
+  export MAX_JOBS
+  command -v python3 >/dev/null
+  command -v nvidia-smi >/dev/null
+  if command -v apt-get >/dev/null && ! dpkg -s libgl1 libopengl0 libegl1 git >/dev/null 2>&1; then
+    sudo apt-get update
+    sudo apt-get install -y libgl1 libopengl0 libegl1 git
+  fi
+  if ! curl -fs --max-time 2 "http://127.0.0.1:$FLITO_PORT/models" >/dev/null; then
+    bash scripts/setup-flito.sh || echo "FLiTo недоступен. Финальная генерация независима." >&2
+  fi
+  nohup flock -n "$HOME/.panel-gpu-$FLITO_PORT.lock" python3 -u scripts/gpu_worker.py >>data/generation.log 2>&1 </dev/null &
+fi
+"${compose[@]}" up -d --build
+url=http://127.0.0.1:$PORT
+curl -fsS --retry 30 --retry-connrefused --retry-delay 1 "$url/api/settings" >/dev/null
+echo "$url"
+if [[ ${1:-} != windows ]]; then xdg-open "$url" >/dev/null 2>&1 || true; fi

@@ -1,142 +1,53 @@
-# bambu-agent
+# Bambu Print
 
-Веб-панель для управления 3D-принтером **Bambu Lab** с LLM-ассистентом.
-Объединяет FastAPI, LangChain, Ollama (локальная модель `qwen3.5:9b` на GPU),
-MCP-сервер `bambu-mcp` (MQTT/FTPS) и фронтенд на React + OpenUI.
+В контейнере работают React, FastAPI, Bambu MCP и OrcaSlicer 2.5.4. Генераторы запускаются отдельно на хосте. Без них доступны редактирование, экспорт и управление принтером. Панель слушает только [localhost](http://127.0.0.1:8000). У панели нет авторизации, не открывайте её порт в сеть.
 
-## Возможности
+## Запуск
 
-- **Живой статус принтера** — температуры сопла/стола/камеры, прогресс, слой, Wi-Fi, остаток времени.
-- **Управление печатью** — пауза / возобновление / стоп, скорость, таймлапс.
-- **Печать** — загрузка `.gcode/.3mf/.stl` или печать файла с SD-карты; выбор филамента по цвету (слот AMS), тип стола, нарезка `.3mf` через OrcaSlicer (на хосте).
-- **Филамент (AMS)** — слоты с цветом, типом и остатком.
-- **Индикатор GPU/CPU** — показывает, где исполняется модель (по Ollama `/api/ps`, `size_vram`).
-- **Ассистент** — чат на естественном языке через LangChain + Ollama + MCP-инструменты.
-- **FLiTo** — прокси «картинка → 3D» к внешнему сервису [Apple FLiTo](https://github.com/apple-aiml-research/ml-flito) (`.ply`/`.spz`).
+| Режим | Linux | Windows 11 |
+|---|---|---|
+| Панель без генерации | `./start.sh` | `start.bat` |
+| С генерацией, без изменения лимитов памяти | `./start.sh --3d` | `start.bat --3d` |
+| С генерацией и настройкой WSL2 для RTX 5060 Ti 16 ГБ | — | `start-5060-ti.bat` |
 
-## Архитектура
+Нужны работающий Docker с Compose v2 и curl. На Windows используйте Docker Desktop в режиме Linux containers. На Linux запускайте из учётной записи, которой доступен Docker Engine. Скрипты собирают образ и открывают панель. При первой сборке Docker скачивает [OrcaSlicer](https://github.com/OrcaSlicer/OrcaSlicer/releases/tag/v2.5.4) и проверяет SHA-256. Установка настольного слайсера необязательна.
 
-```
-браузер (React + OpenUI)
-   │
-   ▼
-FastAPI (app/)
-   ├── /api/printer/*   ──► bambu-mcp (Node, stdio) ──► принтер (MQTT / FTPS)
-   ├── /api/agent/chat  ──► LangChain agent (qwen3.5:9b) + MCP-инструменты
-   ├── /api/ollama/ps   ──► Ollama (GPU/CPU)
-   └── /api/flito/*     ──► внешний FLiTo-сервис (опционально)
-```
+Для генерации нужны NVIDIA с поддержкой CUDA 12.8, Python 3, Git, curl, flock и доступ к установке системных пакетов. Для Windows нужен дистрибутив Ubuntu в WSL2 по умолчанию с включённой интеграцией Docker Desktop, работающим пробросом localhost и GPU. Проверьте `wsl nvidia-smi` и `wsl docker info`. Храните окружения моделей в домашней директории Linux. При первом запуске установка может запросить пароль sudo.
 
-Каталог `mcp/` — вендоренная копия [schwarztim/bambu-mcp](https://github.com/schwarztim/bambu-mcp)
-(MIT) с локальными правками (нарезка через OrcaSlicer Flatpak).
+## Профиль Windows 11 с 32 ГБ ОЗУ
 
-## Быстрый старт (одной кнопкой)
+В [Ресурсах](http://127.0.0.1:8000/#resources) меняются лимиты WSL2, число задач сборки FLiTo и качество финальной сетки. Профиль сохраняется в `data/hardware.json`. Чтобы перенести только его на другой компьютер, скопируйте этот файл в такую же папку проекта. Учётные данные находятся отдельно в `data/config.json`.
 
-**Linux (хост):**
+1. На целевом ПК запустите `start-5060-ti.bat`. Он читает профиль или использует исходные параметры. Для WSL2 заданы 24 ГБ ОЗУ и 50 ГБ подкачки. Для подкачки по умолчанию требуется от 60 ГБ свободного места. Для образа и весов понадобится дополнительное место.
+2. Если лимиты изменились, скрипт сохраняет копию существующего `%USERPROFILE%\.wslconfig` рядом с ним и обновляет поля memory и swap. Изменения касаются **всех дистрибутивов WSL2**. Системный pagefile.sys Windows остаётся без изменений. Сохраните работу, перезапустите Windows и повторите запуск. Для отката восстановите резервную копию либо уберите добавленные поля из нового файла и перезапустите WSL.
+3. Сборка FLiTo использует архитектуру CUDA 12.0 (SM 120), окружение infer и одну задачу компиляции по умолчанию. Изменение числа задач само по себе не вызывает пересборку. Параметры Hunyuan3D применяются при следующей генерации.
 
-```bash
-bash start.sh          # Ollama + FLiTo (если запущены) + панель → открывает браузер
-```
+## От изображения к детали
 
-**Windows (Docker Desktop + WSL2 + GPU):**
+1. Выберите изображение и нажмите «Набросок · FLiTo». Предпросмотр PLY показывает гауссианы. Кнопка извлечения сетки вызывает SDF-декодер Apple и открывает GLB в редакторе.
+2. «Финал · Hunyuan3D 2.1» можно запустить сразу. Он заново строит геометрию по исходному изображению. Правки наброска не переносятся, при необходимости сохраните его в STL. Фоновый процесс освобождает запущенный им FLiTo перед финальной генерацией. На первом задании скачиваются код, окружение и веса Tencent. Текстуры для печати не строятся. В журнале `data/generation.log` видны ход установки и причины ошибок.
+3. В редактор также можно перетащить STL, 3MF или GLB. Для сгенерированных файлов исходная длина по наибольшей оси принята за 100 мм. Задайте реальный размер и ориентацию. «Вписать» оставляет 10% запаса по максимальной оси. Выбор объёма служит визуальной проверкой. Он не меняет профиль принтера. Проверьте сетку на дефекты и пригодность для печати. При экспорте в STL теряются цвет, материалы и настройки 3MF.
+4. Над редактором выберите модель принтера, сопло, процесс и пластик. Объём стола берётся из профиля. Выбор сохраняется в браузере. «Уложить на грань» поворачивает деталь выбранной поверхностью вниз. Ползунок Z открывает сечение для проверки геометрии, не изменяя экспортируемую сетку.
+5. В «Настройках» задайте IP, серийный номер и код доступа принтера. Проверьте соответствие выбранного профиля физическому принтеру, соплу и материалу. «Нарезать на SD» отправляет подготовленный файл, запуск печати выполняется отдельно.
 
-```bash
-start.bat             # поднимает Ollama + FLiTo + панель одним кликом
-```
+## Профили OrcaSlicer и AMS
 
-Windows-режим требует: [Docker Desktop](https://www.docker.com/products/docker-desktop/),
-включённый WSL2 и [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)
-(проброс GPU). FLiTo в Docker собирается долго (~30 мин) и качает ~8 ГБ.
+Панель читает системные профили Bambu Lab из поставки OrcaSlicer в контейнере и пользовательские профили из каталога, подключённого только для чтения. Скрипты запуска проверяют `%APPDATA%\OrcaSlicer\user` на Windows и `~/.config/OrcaSlicer/user` или каталог Flatpak на Linux. Для нестандартной установки задайте `ORCA_USER_DIR` перед запуском. Если слайсер не установлен на хосте, достаточно встроенных профилей. Кнопка обновления перечитывает каталог и состояние AMS. Изменение пути требует пересоздания контейнера.
 
-## Быстрый запуск (Docker)
+- Для STL из редактора используются выбранные профили. Наследование и включённые шаблоны разворачиваются перед вызовом CLI. Фильтр использует список `compatible_printers` и тип пластика в слоте. Сложные условия OrcaSlicer дополнительно проверяйте в слайсере.
+- Для внешней катушки панель передаёт G-code. При выборе AMS сохраняется нарезанный 3MF и передаётся глобальный номер слота. Обозначение 2.2 соответствует второй катушке второго блока. Для старта 3MF может потребоваться Developer Mode. Поддержано назначение одного материала и одного стола. Перед отправкой панель проверяет выбранный слот по данным MCP.
+- Готовый G-code и проекты 3MF загружайте через раздел «Печать». Они используют собственные настройки. Выбор AMS для готового G-code недоступен. Не используйте файлы или пользовательские профили из непроверенных источников.
 
-```bash
-docker compose up -d --build
-# панель: http://localhost:8000
-# всё на GPU (Ollama + FLiTo): docker compose --profile gpu up -d --build
-```
+## Диагностика
 
-Логи:
+- `docker compose logs -f` показывает журнал панели. API описан в [Swagger UI](http://127.0.0.1:8000/docs).
+- Очередь хоста размещена в `data/generation`. При стандартном запуске без генерации задания Tencent отключены. Для внешнего сервиса FLiTo можно задать его URL в настройках.
+- `PORT` меняет порт панели, `FLITO_PORT` меняет порт демо. Значения по умолчанию 8000 и 8001.
+- Для проверки без принтера и GPU выполните `python -m unittest discover -s tests` после установки requirements.txt. В каталогах frontend и mcp выполните `npm ci` и `npm run build`.
 
-```bash
-docker compose logs -f bambu-agent
-```
+## Компоненты
 
-### GPU
+- [Bambu MCP](https://github.com/schwarztim/bambu-mcp) (MIT), [OpenUI](https://github.com/thesysdev/openui), [Three.js](https://threejs.org/).
+- [Apple FLiTo](https://github.com/apple-aiml-research/ml-flito) и [Tencent Hunyuan3D 2.1](https://github.com/Tencent-Hunyuan/Hunyuan3D-2.1). Учитывайте лицензии исходных проектов и весов.
 
-LLM исполняется в **Ollama**, который по умолчанию берётся с хоста (там уже GPU):
-
-```yaml
-OLLAMA_BASE_URL: http://host.docker.internal:11434
-```
-
-Если нужен **Ollama внутри Docker с GPU** (нужен [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)):
-
-```bash
-docker compose --profile gpu up -d
-# и в .env: OLLAMA_BASE_URL=http://ollama:11434
-```
-
-GPU требуется только Ollama (и FLiTo при локальном запуске); сам бэкенд GPU не использует.
-
-### Логи
-
-В `docker-compose.yml` включена ротация (json-file, `max-size: 10m`, `max-file: 3`) —
-диск не забивается. Приложение пишет в stdout/stderr, всё видно через `docker compose logs`.
-
-## Локальный запуск (без Docker)
-
-Требуется: Python 3.11+, Node.js 18+, Ollama (с моделью `qwen3.5:9b`), принтер в той же сети.
-
-```bash
-cd fastapi-project
-python -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
-
-cd mcp && npm install && npm run build && cd ..   # собрать MCP
-cd frontend && npm install && npm run build && cd ..  # собрать фронтенд
-
-# учётки принтера
-mkdir -p ~/.bambu-mcp
-cat > ~/.bambu-mcp/credentials.json <<'EOF'
-{"printer":{"host":"192.168.1.100","deviceId":"...","accessCode":"..."}}
-EOF
-
-uvicorn app.main:app --reload
-```
-
-Откройте http://127.0.0.1:8000.
-
-## Конфигурация (env)
-
-| Переменная | По умолчанию | Описание |
-|-----------|--------------|----------|
-| `OLLAMA_BASE_URL` | `http://localhost:11434` | Адрес Ollama |
-| `OLLAMA_MODEL` | `qwen3.5:9b` | Модель LLM |
-| `BAMBU_MCP_DIR` | `./mcp` | Путь к MCP-серверу |
-| `FLITO_URL` | — | Адрес демо FLiTo (для image→3D) |
-
-Учётки принтера читаются из `~/.bambu-mcp/credentials.json`:
-`{"printer":{"host":"IP","deviceId":"SERIAL","accessCode":"CODE"}}`.
-
-## Эндпоинты
-
-| Метод | Путь | Описание |
-|-------|------|----------|
-| GET | `/` | Веб-панель |
-| GET | `/api/printer/status` | Кэшированный статус |
-| GET | `/api/printer/filament` | Филамент AMS (с авто-refresh) |
-| GET | `/api/printer/version` | Версия прошивки |
-| POST | `/api/printer/upload` | Загрузка файла на SD |
-| POST | `/api/printer/print` | Печать (file, ams_mapping, bed_type, timelapse) |
-| POST | `/api/printer/pause` / `resume` / `stop` | Управление |
-| POST | `/api/printer/speed` | Скорость (profile/speed) |
-| GET | `/api/ollama/ps` | GPU/CPU-статус модели |
-| POST | `/api/agent/chat` | Ассистент (LangChain + Ollama + MCP) |
-| POST | `/api/flito/generate` | Картинка → 3D (требует FLITO_URL) |
-
-## Лицензия и благодарности
-
-- `mcp/` — [schwarztim/bambu-mcp](https://github.com/schwarztim/bambu-mcp) (MIT).
-- FLiTo — [apple-aiml-research/ml-flito](https://github.com/apple-aiml-research/ml-flito).
-- OpenUI — [thesysdev/openui](https://github.com/thesysdev/openui).
+- В интерфейсе адаптированы [AnimatedList](https://reactbits.dev/components/animated-list) и [CountUp](https://reactbits.dev/text-animations/count-up) проекта React Bits, David Haz. [Лицензия](frontend/public/ReactBits-LICENSE.txt).

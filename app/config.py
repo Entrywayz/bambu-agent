@@ -15,8 +15,6 @@ BAMBU_MCP_JS = os.getenv("BAMBU_MCP_JS", str(Path(BAMBU_MCP_DIR) / "dist" / "ind
 
 # --- Настройки (мутируемые во время работы) ---
 PRINTER: dict = {"host": "", "device_id": "", "access_code": ""}
-OLLAMA_BASE_URL: str = "http://localhost:11434"
-OLLAMA_MODEL: str = "qwen3.5:9b"
 FLITO_URL: str = ""
 
 
@@ -29,12 +27,10 @@ def _read_json(path: Path) -> dict:
 
 def load_settings() -> dict:
     """Загрузить настройки: config.json > credentials.json > env > дефолты."""
-    global PRINTER, OLLAMA_BASE_URL, OLLAMA_MODEL, FLITO_URL
+    global PRINTER, FLITO_URL
 
     settings = {
         "printer": {"host": "", "device_id": "", "access_code": ""},
-        "ollama_base_url": os.getenv("OLLAMA_BASE_URL", "http://localhost:11434"),
-        "ollama_model": os.getenv("OLLAMA_MODEL", "qwen3.5:9b"),
         "flito_url": os.getenv("FLITO_URL", ""),
     }
 
@@ -50,13 +46,15 @@ def load_settings() -> dict:
     cfg = _read_json(CONFIG_FILE)
     if cfg.get("printer"):
         settings["printer"].update(cfg["printer"])
-    for k in ("ollama_base_url", "ollama_model", "flito_url"):
+    for k in ("flito_url",):
+        if os.getenv(k.upper()) and cfg.get(k, "").startswith(
+            ("http://localhost:", "http://127.0.0.1:", "http://host.docker.internal:")
+        ):
+            continue
         if cfg.get(k):
             settings[k] = cfg[k]
 
     PRINTER = settings["printer"]
-    OLLAMA_BASE_URL = settings["ollama_base_url"]
-    OLLAMA_MODEL = settings["ollama_model"]
     FLITO_URL = settings["flito_url"]
     return settings
 
@@ -66,7 +64,7 @@ def save_settings(new: dict) -> dict:
     settings = load_settings()
     if "printer" in new:
         settings["printer"].update(new["printer"])
-    for k in ("ollama_base_url", "ollama_model", "flito_url"):
+    for k in ("flito_url",):
         if k in new:
             settings[k] = new[k]
 
@@ -75,6 +73,9 @@ def save_settings(new: dict) -> dict:
         json.dumps(settings, indent=2, ensure_ascii=False), encoding="utf-8"
     )
 
+    if "printer" not in new:
+        load_settings()
+        return settings
     # Синхронизация принтера в credentials.json (его читает Node MCP).
     # Best-effort: в песочнице/Docker может быть read-only — основной канал это env
     # в bambu.py (StdioServerParameters env).
@@ -84,6 +85,7 @@ def save_settings(new: dict) -> dict:
         CREDENTIALS_FILE.write_text(
             json.dumps(
                 {
+                    **_read_json(CREDENTIALS_FILE),
                     "printer": {
                         "host": p["host"],
                         "deviceId": p["device_id"],
@@ -98,8 +100,6 @@ def save_settings(new: dict) -> dict:
         pass
 
     PRINTER = settings["printer"]
-    OLLAMA_BASE_URL = settings["ollama_base_url"]
-    OLLAMA_MODEL = settings["ollama_model"]
     FLITO_URL = settings["flito_url"]
     return settings
 

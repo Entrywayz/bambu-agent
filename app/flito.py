@@ -29,7 +29,7 @@ async def generate(image_bytes: bytes, filename: str) -> dict:
         models_resp = await client.get("/models")
         models_resp.raise_for_status()
         models = models_resp.json()
-        model_ids = models.get("model_ids") or ["a"]
+        model_ids = (models.get("model_ids") or ["a"])[:1]
         first = (models.get("models") or [{}])[0]
         first_splat = models.get("first_splat_format", "ply")
 
@@ -88,6 +88,23 @@ async def generate(image_bytes: bytes, filename: str) -> dict:
         for key in ("ply_url", "spz_url"):
             rel = complete.get(key)
             if rel:
-                complete[f"{key}_abs"] = f"{base}/{rel.lstrip('./')}"
+                complete[f"{key}_abs"] = f"/api/flito/assets/{rel.split('/')[-1]}"
         complete["first_splat_format"] = first_splat
         return complete
+
+
+async def mesh(result_id: str, model_id: str) -> dict:
+    async with httpx.AsyncClient(base_url=config.FLITO_URL, timeout=600) as client:
+        response = await client.post("/decode-sdf-mesh-stream", data={
+            "result_id": result_id, "model_id": model_id, "colour": "none",
+        })
+        response.raise_for_status()
+        for line in response.text.splitlines():
+            if not line.startswith("data:"):
+                continue
+            event = json.loads(line[5:])
+            if event.get("type") == "complete":
+                return {"url": "/api/flito/assets/" + event["glb_filename"]}
+            if event.get("type") == "error":
+                raise FlitoError(event.get("message", "Ошибка SDF"))
+        raise FlitoError("FLiTo не вернул сетку")

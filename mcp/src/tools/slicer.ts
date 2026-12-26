@@ -11,6 +11,14 @@ export function findSlicerBinary(): string | null {
   const candidates = [
     "/Applications/OrcaSlicer.app/Contents/MacOS/OrcaSlicer",
     "/Applications/BambuStudio.app/Contents/MacOS/BambuStudio",
+    "C:\\Program Files\\OrcaSlicer\\orca-slicer.exe",
+    "C:\\Program Files\\OrcaSlicer\\OrcaSlicer.exe",
+    path.join(
+      process.env.LOCALAPPDATA || "",
+      "Programs",
+      "OrcaSlicer",
+      "orca-slicer.exe",
+    ),
   ];
   for (const bin of candidates) {
     if (fs.existsSync(bin)) return bin;
@@ -72,22 +80,26 @@ export function is3mfSliced(filePath: string): boolean {
 }
 
 /**
- * Slice an unsliced 3MF project with the Flatpak build of OrcaSlicer.
- * The project's embedded printer/process/filament presets are used.
+ * Slice via CLI (OrcaSlicer binary or flatpak). Uses the project's embedded
+ * printer/process/filament presets (--slice 0 --export-3mf).
  */
-function slice3mfViaFlatpak(inputPath: string, outFile: string): Promise<string> {
-  const tmpDir = fs.mkdtempSync(path.join(os.homedir(), ".bambu-mcp-slice-"));
+function slice3mfViaCli(
+  binary: string,
+  binaryArgs: string[],
+  inputPath: string,
+  outFile: string,
+): Promise<string> {
+  const tmpRoot = process.env.BAMBU_MCP_TMP || os.tmpdir();
+  const tmpDir = fs.mkdtempSync(path.join(tmpRoot, "bambu-mcp-slice-"));
   const inCopy = path.join(tmpDir, "input.3mf");
   const outTmp = path.join(tmpDir, "output.3mf");
   fs.copyFileSync(inputPath, inCopy);
 
   return new Promise((resolve, reject) => {
     execFile(
-      "flatpak",
+      binary,
       [
-        "run",
-        "--env=QT_QPA_PLATFORM=offscreen",
-        "com.orcaslicer.OrcaSlicer",
+        ...binaryArgs,
         "--allow-newer-file",
         "--no-check",
         "--slice",
@@ -96,13 +108,14 @@ function slice3mfViaFlatpak(inputPath: string, outFile: string): Promise<string>
         outTmp,
         inCopy,
       ],
-      { timeout: 180000, env: { ...process.env, QT_QPA_PLATFORM: "offscreen" } },
+      {
+        timeout: 300000,
+        env: { ...process.env, QT_QPA_PLATFORM: "offscreen" },
+      },
       (error, _stdout, stderr) => {
         try {
           if (error) {
-            reject(
-              new Error(`OrcaSlicer (Flatpak) failed: ${stderr || error.message}`),
-            );
+            reject(new Error(`Slicer failed: ${stderr || error.message}`));
             return;
           }
           if (!fs.existsSync(outTmp)) {
@@ -155,7 +168,22 @@ export async function slice3mf(
   }
 
   const slicer = findSlicerBinary();
+  const outFile = path.resolve(
+    outputPath || inputPath.replace(/\.3mf$/i, "_sliced.3mf"),
+  );
+
+  // Windows: OrcaSlicer.exe напрямую
+  if (process.platform === "win32") {
+    if (!slicer) {
+      throw new Error(
+        "No slicer found. Install OrcaSlicer to C:\\Program Files\\OrcaSlicer (https://orcaslicer.com)",
+      );
+    }
+    return slice3mfViaCli(slicer, [], inputPath, outFile);
+  }
+
   if (!slicer) {
+    // Linux: OrcaSlicer через Flatpak
     if (process.platform === "linux") {
       try {
         execFileSync("flatpak", ["info", "com.orcaslicer.OrcaSlicer"], {
@@ -166,10 +194,12 @@ export async function slice3mf(
           "No slicer found. Install OrcaSlicer: flatpak install --user flathub com.orcaslicer.OrcaSlicer",
         );
       }
-      const outFile = path.resolve(
-        outputPath || inputPath.replace(/\.3mf$/i, "_sliced.3mf"),
+      return slice3mfViaCli(
+        "flatpak",
+        ["run", "--env=QT_QPA_PLATFORM=offscreen", "com.orcaslicer.OrcaSlicer"],
+        inputPath,
+        outFile,
       );
-      return slice3mfViaFlatpak(inputPath, outFile);
     }
     throw new Error(
       "No slicer found. Install OrcaSlicer (brew install --cask orcaslicer) or BambuStudio.",
@@ -183,7 +213,6 @@ export async function slice3mf(
     );
   }
 
-  const outFile = outputPath || inputPath.replace(/\.3mf$/i, "_sliced.3mf");
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "bambu-slice-"));
 
   try {

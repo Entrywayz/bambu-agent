@@ -1,25 +1,29 @@
+import asyncio
 import re
+from uuid import uuid4
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 import httpx
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
-from . import agent, bambu, camera_stream, config, flito, ollama_client
+from . import bambu, camera_stream, config, flito, generation, hardware, orca, slicing
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     config.UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     await bambu.bambu.start()
-    yield
-    await bambu.bambu.stop()
+    try:
+        yield
+    finally:
+        await bambu.bambu.stop()
 
 
-app = FastAPI(title="FastAPI + Ollama + Bambu Lab", lifespan=lifespan)
+app = FastAPI(title="Bambu Print", lifespan=lifespan)
 
 
 @app.exception_handler(bambu.BambuError)
@@ -27,51 +31,27 @@ async def bambu_error_handler(request, exc: bambu.BambuError):
     return JSONResponse(status_code=502, content={"detail": str(exc)})
 
 
-# ---------- Ollama ----------
-class ChatRequest(BaseModel):
-    message: str
-    model: str | None = None
+@app.get("/api/hardware")
+async def hardware_profile():
+    try:
+        return {"values": hardware.read(config.DATA_DIR), "defaults": hardware.DEFAULTS,
+                "generation": generation.enabled()}
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
 
 
-class ChatResponse(BaseModel):
-    model: str
-    reply: str
-
-
-@app.post("/chat", response_model=ChatResponse)
-async def chat(req: ChatRequest):
-    model = req.model or config.OLLAMA_MODEL
-    reply = await ollama_client.chat(req.message, model)
-    return ChatResponse(model=model, reply=reply)
-
-
-@app.get("/models")
-async def models():
-    return await ollama_client.list_models()
-
-
-@app.get("/api/ollama/ps")
-async def ollama_device():
-    """Где исполняется модель: GPU или CPU (по Ollama /api/ps)."""
-    return await ollama_client.device_status(warmup=True)
+@app.post("/api/hardware")
+async def save_hardware(values: dict):
+    try:
+        return hardware.save(config.DATA_DIR, values)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
 
 
 @app.get("/api/availability")
 async def availability():
     """Сводная доступность моделей и сервисов (для плашки в UI)."""
-    # Ollama
-    ollama_ok = False
-    installed: list = []
-    device: dict | None = None
-    try:
-        installed = [m.get("name", "") for m in await ollama_client.list_models()]
-        ollama_ok = True
-    except Exception:  # noqa: BLE001
-        pass
-    try:
-        device = await ollama_client.device_status(warmup=False)
-    except Exception:  # noqa: BLE001
-        pass
+    flito_status = await flito_info()
 
     # MCP / принтер
     mcp_connected = False
@@ -82,34 +62,14 @@ async def availability():
         pass
 
     return {
-        "ollama": {
-            "ok": ollama_ok,
-            "base_url": config.OLLAMA_BASE_URL,
-            "model": config.OLLAMA_MODEL,
-            "installed": installed,
-            "loaded": device,
-        },
-        "flito": {"available": bool(config.FLITO_URL), "url": config.FLITO_URL},
+        "flito": flito_status,
+        "generation": generation.enabled(),
         "printer": {
             "configured": config.is_configured(),
             "host": config.PRINTER.get("host", ""),
             "mcp_connected": mcp_connected,
         },
     }
-
-
-# ---------- LangChain агент (Ollama + MCP-инструменты) ----------
-class AgentRequest(BaseModel):
-    message: str
-
-
-@app.post("/api/agent/chat")
-async def agent_chat(req: AgentRequest):
-    try:
-        reply = await agent.chat(req.message)
-        return {"reply": reply}
-    except Exception as e:  # noqa: BLE001
-        raise HTTPException(status_code=500, detail=f"Agent error: {e}") from e
 
 
 # ---------- Принтер (через Bambu MCP) ----------
@@ -124,8 +84,6 @@ async def printer_info():
 
 class SettingsRequest(BaseModel):
     printer: dict = {}
-    ollama_base_url: str | None = None
-    ollama_model: str | None = None
     flito_url: str | None = None
 
 
@@ -142,19 +100,12 @@ async def post_settings(req: SettingsRequest):
         new["printer"] = {
             k: str(req.printer.get(k, "") or "") for k in ("host", "device_id", "access_code")
         }
-    for k in ("ollama_base_url", "ollama_model", "flito_url"):
-        v = getattr(req, k)
-        if v is not None:
-            new[k] = v
-
+    if req.flito_url is not None:
+        new["flito_url"] = req.flito_url
+    reconnect = "printer" in new and new["printer"] != config.PRINTER
     saved = config.save_settings(new)
-
-    # переподключить MCP к принтеру с новыми учётками и сбросить агента
-    try:
+    if reconnect:
         await bambu.bambu.restart()
-    except Exception:  # noqa: BLE001
-        pass
-    agent.reset()
 
     return {**saved, "configured": config.is_configured()}
 
@@ -182,15 +133,62 @@ async def printer_filament():
     return await bambu.bambu.filament()
 
 
+@app.get("/api/orca/profiles")
+async def orca_profiles(refresh: bool = False):
+    if refresh:
+        orca.catalog.cache_clear()
+    presets = await asyncio.to_thread(orca.catalog)
+    return {**presets.items, "skipped": presets.skipped}
+
+
+async def verify_slot(slot: int, material: str = ""):
+    mapping = await bambu.bambu.filament()
+    tray = next((t for t in mapping.get("trays", []) if t.get("global_slot") == slot), None)
+    actual = (tray or {}).get("filament_type", "").strip().upper()
+    if not actual or actual == "EMPTY":
+        raise HTTPException(409, "Слот AMS пуст или недоступен. Обновите список катушек")
+    if material and actual != material.strip().upper():
+        raise HTTPException(409, f"В слоте AMS установлен {actual}, выбран профиль {material}")
+    return actual
+
+
 @app.post("/api/printer/upload")
-async def upload(file: UploadFile = File(...)):
+async def upload(file: UploadFile = File(...), presets: str | None = Form(None),
+                 ams_slot: int | None = Form(None, ge=0)):
+
     if not config.PRINTER["host"]:
         raise HTTPException(status_code=400, detail="Принтер не настроен")
     filename = _safe_filename(file.filename or "print.gcode")
-    local_path = config.UPLOAD_DIR / filename
-    local_path.write_bytes(await file.read())
-    res = await bambu.bambu.upload(str(local_path), filename)
-    return {**res, "remote": filename, "local": str(local_path)}
+    if Path(filename).suffix.lower() not in {".stl", ".3mf", ".gcode"}:
+        raise HTTPException(422, "Поддерживаются STL, 3MF и G-code")
+    job = config.UPLOAD_DIR / uuid4().hex
+    job.mkdir(parents=True)
+    source = job / filename
+    with source.open("wb") as stream:
+        while chunk := await file.read(1024 * 1024):
+            stream.write(chunk)
+    if not source.stat().st_size:
+        raise HTTPException(422, "Пустой файл")
+    profiles = None
+    material = ""
+    if source.suffix.lower() == ".stl" and presets:
+        try:
+            choice = orca.Selection.model_validate_json(presets)
+        except ValidationError as exc:
+            raise HTTPException(422, "Неверные параметры нарезки") from exc
+        catalog = await asyncio.to_thread(orca.catalog)
+        profiles = job / "profiles"
+        profiles.mkdir()
+        material = catalog.export(choice, profiles)
+    if ams_slot is not None:
+        material = await verify_slot(ams_slot, material)
+    ready = await slicing.prepare(source, profiles=profiles, keep_project=ams_slot is not None)
+    remote = f"{source.stem[:36]}_{job.name[:12]}{ready.suffix.lower()}"
+    if ams_slot is not None:
+        (job / "material.txt").write_text(material, encoding="utf-8")
+        (job / "remote.txt").write_text(remote, encoding="utf-8")
+    res = await bambu.bambu.upload(str(ready), remote)
+    return {**res, "remote": remote, "sliced": source != ready}
 
 
 class PrintRequest(BaseModel):
@@ -204,6 +202,18 @@ class PrintRequest(BaseModel):
 
 @app.post("/api/printer/print")
 async def print_file(req: PrintRequest):
+    if req.use_ams or req.ams_mapping:
+        if not req.file.lower().endswith(".3mf") or not req.use_ams or len(req.ams_mapping or []) != 1:
+            raise HTTPException(422, "Выберите один слот AMS и подготовленный файл 3MF")
+        expected = ""
+        match = re.search(r"_([0-9a-f]{12})[.]3mf$", req.file)
+        if match:
+            for job in config.UPLOAD_DIR.glob(match[1] + "*"):
+                marker = job / "remote.txt"
+                if marker.is_file() and marker.read_text(encoding="utf-8") == req.file:
+                    expected = (job / "material.txt").read_text(encoding="utf-8")
+                    break
+        await verify_slot(req.ams_mapping[0], expected)
     return await bambu.bambu.print_file(
         req.file,
         plate=req.plate,
@@ -273,44 +283,65 @@ async def stop():
 # ---------- FLiTo (опциональный image->3D сервис) ----------
 @app.get("/api/flito")
 async def flito_info():
-    return {"available": bool(config.FLITO_URL), "url": config.FLITO_URL}
+    flito_ok = False
+    if config.FLITO_URL:
+        try:
+            async with httpx.AsyncClient(timeout=2) as client:
+                response = await client.get(config.FLITO_URL.rstrip("/") + "/models")
+                flito_ok = response.is_success and bool(response.json().get("model_ids"))
+        except (httpx.HTTPError, ValueError):
+            pass
+
+    return {"available": flito_ok, "url": config.FLITO_URL}
 
 
 @app.post("/api/flito/generate")
 async def flito_generate(file: UploadFile = File(...)):
     """Картинка → 3D через внешний FLiTo-сервис."""
     try:
-        result = await flito.generate(await file.read(), file.filename or "image.png")
+        async with generation.lock:
+            if generation.enabled():
+                await generation.request("draft")
+            result = await flito.generate(await file.read(), file.filename or "image.png")
         return result
-    except flito.FlitoError as e:
+    except (httpx.HTTPError, flito.FlitoError) as e:
         raise HTTPException(status_code=503, detail=str(e)) from e
 
 
-@app.get("/api/flito/download")
-async def flito_download(url: str):
-    """Проксирует скачивание файла результата FLiTo (.ply/.spz) как attachment."""
-    if not (url.startswith("http://") or url.startswith("https://")):
-        raise HTTPException(status_code=400, detail="Некорректный URL")
-    if config.FLITO_URL and not url.startswith(config.FLITO_URL.rstrip("/")):
-        raise HTTPException(status_code=400, detail="URL вне FLiTo-сервиса")
+@app.post("/api/hunyuan/generate")
+async def final_shape(file: UploadFile = File(...)):
+    async with generation.lock:
+        data = await file.read(25 * 1024**2 + 1)
+        if not data or len(data) > 25 * 1024**2:
+            raise HTTPException(422, "Загрузите изображение до 25 МБ")
+        mesh = await generation.request("final", data)
+        return Response(mesh, media_type="model/gltf-binary")
+
+
+@app.post("/api/flito/mesh")
+async def flito_mesh(result_id: str, model_id: str = "a"):
     try:
-        async with httpx.AsyncClient(timeout=300.0, follow_redirects=True) as client:
-            resp = await client.get(url)
-            resp.raise_for_status()
-    except Exception as e:  # noqa: BLE001
-        raise HTTPException(status_code=502, detail=f"Не удалось скачать файл: {e}") from e
-    filename = url.rsplit("/", 1)[-1].split("?")[0] or "result.ply"
-    return Response(
-        content=resp.content,
-        media_type="application/octet-stream",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
-    )
+        async with generation.lock:
+            return await flito.mesh(result_id, model_id)
+    except (httpx.HTTPError, flito.FlitoError) as exc:
+        raise HTTPException(502, str(exc)) from exc
+
+
+@app.get("/api/flito/assets/{filename}")
+async def flito_download(filename: str):
+    if not config.FLITO_URL or not re.fullmatch(r"[a-zA-Z0-9._-]+[.](ply|spz|glb)", filename):
+        raise HTTPException(400, "Недопустимое имя файла")
+    async with httpx.AsyncClient(timeout=300) as client:
+        resp = await client.get(f"{config.FLITO_URL.rstrip('/')}/assets/{filename}")
+        if not resp.is_success:
+            raise HTTPException(502, "Файл FLiTo недоступен")
+        return Response(resp.content, media_type="application/octet-stream")
 
 
 def _safe_filename(name: str) -> str:
-    name = Path(name).name
+    name = Path(name).name.replace("..", "_")
     name = re.sub(r"[^A-Za-z0-9._-]", "_", name)
-    return name[:80] or "print.gcode"
+    return name if len(name) <= 80 else name[:70] + Path(name).suffix[:10]
 
 
 # ---------- Фронтенд (OpenUI, собранный в frontend/dist) ----------
